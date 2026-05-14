@@ -1,0 +1,47 @@
+{
+  "name": "serve-doc",
+  "version": "0.1.0",
+  "description": "Zero-install styled markdown/MDX previewer for localhost. Live-reload, TOC, mermaid, callouts, dark mode.",
+  "bin": {
+    "serve-doc": "serve-doc.mjs"
+  },
+  "main": "serve-doc.mjs",
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "serve-doc.mjs",
+    "SKILL.md",
+    "examples/",
+    "assets/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "demo": "node serve-doc.mjs examples/demo.md",
+    "demo:open": "node serve-doc.mjs examples/demo.md --open"
+  },
+  "keywords": [
+    "markdown",
+    "mdx",
+    "preview",
+    "previewer",
+    "server",
+    "mermaid",
+    "live-reload",
+    "claude-skill",
+    "documentation",
+    "docs",
+    "dark-mode"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/csellis/serve-doc.git"
+  },
+  "homepage": "https://github.com/csellis/serve-doc#readme",
+  "bugs": {
+    "url": "https://github.com/csellis/serve-doc/issues"
+  },
+  "author": "Chris Ellis",
+  "license": "MIT"
+}

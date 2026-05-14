@@ -1,0 +1,592 @@
+#!/usr/bin/env node
+import http from 'node:http'
+import fs from 'node:fs'
+import path from 'node:path'
+import { exec } from 'node:child_process'
+
+const arg = process.argv[2]
+if (!arg || arg === '-h' || arg === '--help') {
+  console.error('usage: serve-doc <file.md|file.mdx|file.markdown> [--port N] [--open]')
+  process.exit(arg ? 0 : 1)
+}
+const file = path.resolve(arg)
+if (!fs.existsSync(file)) {
+  console.error(`serve-doc: file not found: ${file}`)
+  process.exit(1)
+}
+const ext = path.extname(file).toLowerCase()
+if (!['.md', '.mdx', '.markdown'].includes(ext)) {
+  console.error(`serve-doc: expected .md / .mdx / .markdown, got ${ext || '(none)'}`)
+  process.exit(1)
+}
+const portIdx = process.argv.indexOf('--port')
+const requestedPort = portIdx >= 0 ? Number(process.argv[portIdx + 1]) : Number(process.env.PORT || 8642)
+const openFlag = process.argv.includes('--open') || process.argv.includes('-o')
+
+const openInBrowser = (url) => {
+  const cmd = process.platform === 'darwin' ? 'open'
+    : process.platform === 'win32' ? 'start ""'
+    : 'xdg-open'
+  exec(`${cmd} "${url}"`, (err) => {
+    if (err) console.error(`serve-doc: couldn't open browser (${err.message}). Open ${url} manually.`)
+  })
+}
+
+const docDir = path.dirname(file)
+
+const readDoc = () => {
+  let raw = fs.readFileSync(file, 'utf8')
+  if (ext === '.mdx') raw = raw.replace(/^(import|export)\s[^\n]*\n/gm, '')
+  let title = path.basename(file)
+  const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/)
+  if (fm) {
+    const t = fm[1].match(/^title:\s*(.+?)\s*$/m)
+    if (t) title = t[1].replace(/^["']|["']$/g, '')
+    raw = raw.slice(fm[0].length)
+  }
+  return { md: raw, title }
+}
+
+const assetMime = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.ico': 'image/x-icon',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+}
+
+const page = (md, title) => `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>${title}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --ink: #1a1d23;
+    --ink-soft: #4a5158;
+    --ink-mute: #6b7178;
+    --paper: #fbfbf9;
+    --paper-elev: #fff;
+    --line: #e4e4df;
+    --line-soft: #efeeea;
+    --accent: #1463cc;
+    --green: #1f7a3b;
+    --green-bg: #e7f5ec;
+    --red: #b3261e;
+    --red-bg: #fbeaea;
+    --amber: #8a5a00;
+    --amber-bg: #fcf4e0;
+    --blue: #1463cc;
+    --blue-bg: #e7f0fb;
+    --neutral-bg: #f3f3ee;
+    --code-bg: #f1f1ec;
+    --code-ink: #b3261e;
+    --max-w: none;
+  }
+  body.dark {
+    --ink: #e6e6e0;
+    --ink-soft: #b3b7bd;
+    --ink-mute: #8a8f96;
+    --paper: #15171c;
+    --paper-elev: #1d2026;
+    --line: #2e323a;
+    --line-soft: #25282e;
+    --accent: #7ab8ff;
+    --green: #5cc97a;
+    --green-bg: #1a2a20;
+    --red: #ff8680;
+    --red-bg: #2c1818;
+    --amber: #f0c060;
+    --amber-bg: #2e2515;
+    --blue: #7ab8ff;
+    --blue-bg: #1a2330;
+    --neutral-bg: #22252b;
+    --code-bg: #1d2026;
+    --code-ink: #ff8680;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--paper); color: var(--ink); }
+  body {
+    font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* ── Layout ───────────────────────────────────────────────── */
+  .layout { display: grid; grid-template-columns: 200px 1fr; gap: 0; min-height: 100vh; }
+  #toc {
+    position: sticky; top: 0; align-self: start;
+    height: 100vh; overflow-y: auto;
+    padding: 1.5rem .75rem 2rem 1rem;
+    border-right: 1px solid var(--line-soft);
+    background: var(--paper);
+    font-size: 12.5px; line-height: 1.45;
+  }
+  #toc-toggle { display: none; position: fixed; top: 6px; left: 8px; z-index: 12; background: var(--paper); border: 1px solid var(--line); border-radius: 4px; padding: 2px 8px; font-size: 12px; cursor: pointer; color: var(--ink-soft); }
+  #toc-toggle:hover { background: var(--neutral-bg); }
+  #toc .toc-title { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--ink-mute); margin-bottom: .75rem; font-weight: 600; }
+  #toc ol { list-style: none; padding: 0; margin: 0; }
+  #toc li { margin: .15rem 0; }
+  #toc li.h3 { padding-left: 1rem; font-size: 12.5px; }
+  #toc a { color: var(--ink-soft); text-decoration: none; display: block; padding: .15rem .25rem; border-radius: 3px; border-left: 2px solid transparent; }
+  #toc a:hover { background: var(--line-soft); color: var(--ink); }
+  #toc a.active { color: var(--accent); border-left-color: var(--accent); background: var(--blue-bg); }
+
+  main { padding: 2.5rem 2.5rem 6rem; min-width: 0; }
+  #content { max-width: 1100px; }
+
+  /* ── Typography ───────────────────────────────────────────── */
+  h1, h2, h3, h4 { color: var(--ink); line-height: 1.25; font-weight: 700; }
+  h1 { font-size: 1.9rem; margin: 0 0 1.5rem; letter-spacing: -.01em; }
+  h2 { font-size: 1.4rem; margin: 3rem 0 1rem; padding-bottom: .35rem; border-bottom: 1px solid var(--line); letter-spacing: -.005em; }
+  h3 { font-size: 1.1rem; margin: 2rem 0 .75rem; color: var(--ink); }
+  h4 { font-size: 1rem; margin: 1.5rem 0 .5rem; }
+  p { margin: .85rem 0; }
+  a { color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  a:hover { text-decoration-thickness: 2px; }
+  strong { font-weight: 600; color: var(--ink); }
+  ul, ol { padding-left: 1.4rem; margin: .75rem 0; }
+  li { margin: .25rem 0; }
+  li > p { margin: .35rem 0; }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 2.5rem 0; }
+  blockquote { border-left: 3px solid var(--line); margin: 1rem 0; padding: .25rem 1rem; color: var(--ink-soft); }
+
+  /* Heading anchor on hover */
+  h2, h3 { position: relative; }
+  .anchor { position: absolute; left: -1.25rem; opacity: 0; color: var(--ink-mute); text-decoration: none; font-weight: 400; }
+  h2:hover .anchor, h3:hover .anchor { opacity: 1; }
+
+  /* ── Code ──────────────────────────────────────────────── */
+  code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 13px; background: var(--code-bg); padding: .1em .35em; border-radius: 3px; color: var(--code-ink); }
+  pre { background: var(--paper-elev); border: 1px solid var(--line); padding: .9rem 1rem; border-radius: 6px; overflow-x: auto; font-size: 13px; line-height: 1.55; }
+  pre code { background: none; padding: 0; color: var(--ink); font-size: 13px; }
+
+  /* ── Tables ────────────────────────────────────────────── */
+  table { border-collapse: collapse; margin: 1.25rem 0; font-size: 14px; line-height: 1.5; width: 100%; }
+  thead { background: var(--neutral-bg); }
+  th, td { border: 1px solid var(--line); padding: .55rem .75rem; text-align: left; vertical-align: top; }
+  th { font-weight: 600; color: var(--ink); font-size: 13px; }
+  tbody tr:nth-child(even) { background: var(--paper-elev); }
+  td code { font-size: 12.5px; }
+
+  /* ── Callouts ──────────────────────────────────────────── */
+  .callout { margin: 1.1rem 0; padding: .65rem .9rem .65rem 1rem; border-radius: 6px; background: var(--neutral-bg); border-left: 3px solid var(--ink-mute); }
+  .callout > p:first-child { margin-top: 0; }
+  .callout > p:last-child { margin-bottom: 0; }
+  .callout-title { display: inline-block; font-weight: 600; color: var(--ink); margin-right: .5em; }
+  .callout.blue { background: var(--blue-bg); border-left-color: var(--blue); }
+  .callout.blue .callout-title { color: var(--blue); }
+  .callout.green { background: var(--green-bg); border-left-color: var(--green); }
+  .callout.green .callout-title { color: var(--green); }
+  .callout.amber { background: var(--amber-bg); border-left-color: var(--amber); }
+  .callout.amber .callout-title { color: var(--amber); }
+  .callout.red { background: var(--red-bg); border-left-color: var(--red); }
+  .callout.red .callout-title { color: var(--red); }
+
+  /* ── Status pills ──────────────────────────────────────── */
+  .pill { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; text-transform: uppercase; letter-spacing: .04em; vertical-align: .1em; }
+  .pill.green { background: var(--green-bg); color: var(--green); }
+  .pill.red   { background: var(--red-bg); color: var(--red); }
+  .pill.amber { background: var(--amber-bg); color: var(--amber); }
+  .pill.blue  { background: var(--blue-bg); color: var(--blue); }
+  .pill.gray  { background: var(--neutral-bg); color: var(--ink-soft); }
+
+  /* Phase ID badges (B1, S2, P3, V4 etc.) */
+  .phase { display: inline-block; font-family: ui-monospace, monospace; font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 4px; background: var(--neutral-bg); color: var(--ink-soft); margin-right: .3em; vertical-align: .05em; }
+
+  /* ── Mermaid ───────────────────────────────────────────── */
+  .mermaid { text-align: center; margin: 1.5rem 0; padding: 1rem; background: var(--paper-elev); border: 1px solid var(--line-soft); border-radius: 8px; overflow-x: auto; }
+  .mermaid svg { max-width: 100%; height: auto; }
+
+  /* ── Top bar ───────────────────────────────────────────── */
+  .topbar { position: fixed; top: 0; left: 200px; right: 0; height: 32px; background: color-mix(in srgb, var(--paper) 92%, transparent); backdrop-filter: blur(6px); border-bottom: 1px solid var(--line-soft); display: flex; align-items: center; padding: 0 2.5rem; z-index: 10; font-size: 11.5px; color: var(--ink-mute); gap: .75rem; }
+  #theme-toggle { background: var(--neutral-bg); border: 1px solid var(--line); color: var(--ink-soft); padding: 2px 8px; border-radius: 4px; font-size: 11px; cursor: pointer; }
+  #theme-toggle:hover { background: var(--line-soft); }
+  .topbar .doc-name { font-weight: 600; color: var(--ink-soft); }
+  .topbar .spacer { flex: 1; }
+  .topbar kbd { font-family: ui-monospace, monospace; background: var(--neutral-bg); padding: 1px 5px; border-radius: 3px; font-size: 11px; color: var(--ink-soft); }
+  #progress { position: fixed; top: 31px; left: 200px; right: 0; height: 2px; background: var(--accent); width: 0; z-index: 11; transition: width .08s linear; }
+  main { padding-top: 3.5rem; }
+
+  /* ── Responsive: collapse TOC at split-screen widths ───── */
+  body.toc-hidden .layout { grid-template-columns: 1fr; }
+  body.toc-hidden #toc { display: none; }
+  body.toc-hidden .topbar, body.toc-hidden #progress { left: 0; }
+  body.toc-hidden main { padding-left: 1.5rem; padding-right: 1.5rem; }
+  body.toc-hidden #toc-toggle { display: block; }
+
+  @media (max-width: 1024px) {
+    .layout { grid-template-columns: 1fr; }
+    #toc { display: none; }
+    .topbar, #progress { left: 0; padding: 0 1rem; }
+    main { padding: 3.5rem 1rem 6rem; }
+    #toc-toggle { display: block; }
+    body.toc-shown #toc { display: block; position: fixed; top: 32px; left: 0; bottom: 0; width: 240px; z-index: 11; box-shadow: 0 2px 12px rgba(0,0,0,.1); }
+  }
+</style>
+</head>
+<body>
+  <button id="toc-toggle" title="Toggle table of contents">☰ TOC</button>
+  <div class="topbar">
+    <span class="doc-name">${title}</span>
+    <span class="spacer"></span>
+    <button id="theme-toggle" title="Toggle dark mode (d)">🌓 theme</button>
+    <span><kbd>⌘R</kbd> reload · <kbd>/</kbd> jump · <kbd>t</kbd> toc · <kbd>d</kbd> dark</span>
+  </div>
+  <div id="progress"></div>
+  <div class="layout">
+    <aside id="toc">
+      <div class="toc-title">Contents</div>
+      <ol id="toc-list"></ol>
+    </aside>
+    <main>
+      <article id="content">rendering…</article>
+    </main>
+  </div>
+
+<script>
+  // Apply theme BEFORE the rest renders, to avoid light-flash on dark loads.
+  (function () {
+    const saved = localStorage.getItem('theme')
+    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
+    const dark = saved === 'dark' || (saved === null && prefersDark)
+    if (dark) document.body.classList.add('dark')
+  })()
+</script>
+<script type="module">
+  import { marked } from 'https://esm.sh/marked@12'
+  import mermaid from 'https://esm.sh/mermaid@10'
+
+  const isDark = () => document.body.classList.contains('dark')
+
+  // ── Renderer ──────────────────────────────────────────────
+  const renderer = new marked.Renderer()
+  const origCode = renderer.code.bind(renderer)
+  renderer.code = function (code, lang) {
+    if (lang === 'mermaid') return '<div class="mermaid">' + code + '</div>'
+    return origCode(code, lang)
+  }
+  // Auto-id headings for TOC links
+  const slugify = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+  const origHeading = renderer.heading.bind(renderer)
+  renderer.heading = function (text, level, raw) {
+    const id = slugify(raw)
+    return \`<h\${level} id="\${id}"><a class="anchor" href="#\${id}">#</a>\${text}</h\${level}>\`
+  }
+  marked.setOptions({ renderer, gfm: true, breaks: false })
+
+  // ── Render markdown ───────────────────────────────────────
+  const md = ${JSON.stringify(md)}
+  const content = document.getElementById('content')
+  content.innerHTML = marked.parse(md)
+
+  // ── Post-process: callouts from bold-led paragraphs ──────
+  // Pattern: <p><strong>Title.</strong> body...</p>
+  // Promote into a styled callout. Color by first word.
+  const calloutKeywords = {
+    blue:  ['Today', 'Today\\'s', 'Proposed', 'Verified', 'Net', 'Why', 'Pattern', 'Note'],
+    green: ['Recommendation', 'Recommended', 'NEW', 'New', 'Decision', 'Conclusion', 'The container', 'Container'],
+    amber: ['Important', 'Tradeoff', 'Caveat', 'Warning', 'Bypass cannot', 'Open', 'Cold-start'],
+    red:   ['HIPAA', 'Compliance', 'Risk', 'DROPPED', 'Dropped', 'Removed', 'Failure'],
+  }
+  const pickColor = (text) => {
+    for (const [color, words] of Object.entries(calloutKeywords)) {
+      if (words.some(w => text.startsWith(w))) return color
+    }
+    return ''
+  }
+  content.querySelectorAll('p').forEach(p => {
+    const first = p.firstElementChild
+    if (!first || first.tagName !== 'STRONG' || first !== p.firstChild) return
+    const title = first.textContent.trim()
+    // Must look like a callout title: short, ends with period
+    if (!/^[A-Z].{1,80}\\.$/.test(title)) return
+    const rest = []
+    let n = first.nextSibling
+    // Trim leading whitespace text node after the strong
+    while (n && n.nodeType === Node.TEXT_NODE && !n.textContent.trim()) n = n.nextSibling
+    while (n) { rest.push(n); n = n.nextSibling }
+    if (rest.length === 0) return
+    const color = pickColor(title.replace(/\\.$/, ''))
+    const box = document.createElement('div')
+    box.className = 'callout' + (color ? ' ' + color : '')
+    const titleEl = document.createElement('span')
+    titleEl.className = 'callout-title'
+    titleEl.textContent = title.replace(/\\.$/, '')
+    const body = document.createElement('p')
+    body.appendChild(titleEl)
+    body.appendChild(document.createTextNode(' '))
+    rest.forEach(node => body.appendChild(node))
+    box.appendChild(body)
+    p.replaceWith(box)
+  })
+
+  // ── Post-process: status pills ───────────────────────────
+  // Replace bare status words in text nodes with styled pills.
+  const pillMap = [
+    [/\\bDROPPED\\b/g, 'red'],
+    [/\\bREMOVED\\b/g, 'red'],
+    [/\\bNEW\\b/g, 'green'],
+    [/\\bKEEP\\b/g, 'gray'],
+    [/\\bUNCHANGED\\b/g, 'gray'],
+    [/\\bRECOMMENDED\\b/gi, 'green'],
+  ]
+  const wrapInPills = (root) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => {
+        // Skip code, pre, callout-title, mermaid
+        let p = node.parentElement
+        while (p) {
+          if (['CODE','PRE','SCRIPT','STYLE'].includes(p.tagName)) return NodeFilter.FILTER_REJECT
+          if (p.classList && (p.classList.contains('mermaid') || p.classList.contains('callout-title'))) return NodeFilter.FILTER_REJECT
+          p = p.parentElement
+        }
+        return pillMap.some(([re]) => re.test(node.textContent)) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
+      }
+    })
+    const targets = []
+    while (walker.nextNode()) targets.push(walker.currentNode)
+    targets.forEach(node => {
+      let html = node.textContent.replace(/</g, '&lt;')
+      pillMap.forEach(([re, color]) => {
+        html = html.replace(re, (m) => \`<span class="pill \${color}">\${m}</span>\`)
+      })
+      const span = document.createElement('span')
+      span.innerHTML = html
+      node.replaceWith(...span.childNodes)
+    })
+  }
+  wrapInPills(content)
+
+  // ── Post-process: phase badges (B1, S3, P2, V7, D1, C5) ──
+  // Wrap leading "B1.", "S3.", "P2.", "V4.", "D1.", "C7." in <li> in a phase pill.
+  content.querySelectorAll('li > strong, li > p > strong').forEach(s => {
+    const m = s.textContent.match(/^([BSPVDC])(\\d+)\\.$/)
+    if (!m) return
+    const pill = document.createElement('span')
+    pill.className = 'phase'
+    pill.textContent = m[1] + m[2]
+    s.replaceWith(pill)
+  })
+
+  // ── Build TOC ───────────────────────────────────────────
+  const tocList = document.getElementById('toc-list')
+  const headings = content.querySelectorAll('h2, h3')
+  const tocItems = []
+  headings.forEach(h => {
+    const li = document.createElement('li')
+    li.className = h.tagName.toLowerCase()
+    const a = document.createElement('a')
+    a.href = '#' + h.id
+    a.textContent = h.textContent.replace(/^#/, '').trim()
+    li.appendChild(a)
+    tocList.appendChild(li)
+    tocItems.push({ heading: h, link: a })
+  })
+
+  // ── Scroll spy + progress bar ────────────────────────────
+  const progress = document.getElementById('progress')
+  const updateScroll = () => {
+    const scrolled = window.scrollY
+    const max = document.documentElement.scrollHeight - window.innerHeight
+    progress.style.width = (max > 0 ? (scrolled / max * 100) : 0) + '%'
+
+    let active = tocItems[0]
+    for (const item of tocItems) {
+      const top = item.heading.getBoundingClientRect().top
+      if (top < 80) active = item
+      else break
+    }
+    tocItems.forEach(i => i.link.classList.toggle('active', i === active))
+  }
+  window.addEventListener('scroll', updateScroll, { passive: true })
+  updateScroll()
+
+  // ── Mermaid ─────────────────────────────────────────────
+  const mermaidThemeVars = isDark()
+    ? {
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif',
+        fontSize: '14px',
+        primaryColor: '#1d2026',
+        primaryTextColor: '#e6e6e0',
+        primaryBorderColor: '#5a5f66',
+        lineColor: '#b3b7bd',
+        secondaryColor: '#22252b',
+        tertiaryColor: '#15171c',
+        actorBkg: '#1a2330',
+        actorBorder: '#7ab8ff',
+        actorTextColor: '#7ab8ff',
+        actorLineColor: '#8a8f96',
+        signalColor: '#e6e6e0',
+        signalTextColor: '#e6e6e0',
+        labelBoxBkgColor: '#2e2515',
+        labelBoxBorderColor: '#f0c060',
+        labelTextColor: '#f0c060',
+        loopTextColor: '#e6e6e0',
+        activationBkgColor: '#1a2a20',
+        activationBorderColor: '#5cc97a',
+        sequenceNumberColor: '#15171c',
+        noteBkgColor: '#2e2515',
+        noteBorderColor: '#f0c060',
+        noteTextColor: '#e6e6e0',
+        edgeLabelBackground: '#1d2026',
+      }
+    : {
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif',
+        fontSize: '14px',
+        primaryColor: '#fff',
+        primaryTextColor: '#1a1d23',
+        primaryBorderColor: '#a0a0a0',
+        lineColor: '#4a5158',
+        secondaryColor: '#f3f3ee',
+        tertiaryColor: '#fbfbf9',
+        actorBkg: '#e7f0fb',
+        actorBorder: '#1463cc',
+        actorTextColor: '#0d4a99',
+        actorLineColor: '#6b7178',
+        signalColor: '#1a1d23',
+        signalTextColor: '#1a1d23',
+        labelBoxBkgColor: '#fff4e0',
+        labelBoxBorderColor: '#d67d00',
+        labelTextColor: '#8a5a00',
+        loopTextColor: '#1a1d23',
+        activationBkgColor: '#e7f5ec',
+        activationBorderColor: '#1f7a3b',
+        sequenceNumberColor: '#fff',
+        noteBkgColor: '#fcf4e0',
+        noteBorderColor: '#8a5a00',
+        noteTextColor: '#1a1d23',
+        edgeLabelBackground: '#fbfbf9',
+      }
+
+  mermaid.initialize({
+    startOnLoad: false,
+    theme: 'base',
+    themeVariables: mermaidThemeVars,
+    securityLevel: 'loose',
+    flowchart: { curve: 'basis', htmlLabels: true, padding: 10 },
+    sequence: { actorMargin: 60, boxMargin: 10, messageFontWeight: '500', noteFontWeight: '400' },
+  })
+  await mermaid.run({ querySelector: '.mermaid' })
+
+  // ── Keys + toggles ──────────────────────────────────────
+  const tocToggle = document.getElementById('toc-toggle')
+  const themeToggle = document.getElementById('theme-toggle')
+  const toggleToc = () => {
+    if (window.innerWidth <= 1024) document.body.classList.toggle('toc-shown')
+    else document.body.classList.toggle('toc-hidden')
+  }
+  const toggleTheme = () => {
+    const nextDark = !document.body.classList.contains('dark')
+    localStorage.setItem('theme', nextDark ? 'dark' : 'light')
+    location.reload()  // re-init mermaid with the right theme vars
+  }
+  tocToggle.addEventListener('click', toggleToc)
+  themeToggle.addEventListener('click', toggleTheme)
+  document.addEventListener('keydown', (e) => {
+    if (e.target.matches('input, textarea')) return
+    if (e.key === '/') {
+      e.preventDefault()
+      const q = prompt('Jump to section:')
+      if (!q) return
+      const hit = tocItems.find(i => i.link.textContent.toLowerCase().includes(q.toLowerCase()))
+      if (hit) hit.heading.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+    if (e.key === 't' && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault()
+      toggleToc()
+    }
+    if (e.key === 'd' && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault()
+      toggleTheme()
+    }
+  })
+
+  // Live reload via SSE.
+  try {
+    const es = new EventSource('/sse')
+    es.addEventListener('reload', () => location.reload())
+  } catch {}
+</script>
+</body>
+</html>`
+
+const sseClients = new Set()
+const server = http.createServer((req, res) => {
+  if (req.url === '/' || req.url?.startsWith('/?')) {
+    try {
+      const { md, title } = readDoc()
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(page(md, title))
+    } catch (e) {
+      res.writeHead(500, { 'content-type': 'text/plain' }).end(String(e))
+    }
+    return
+  }
+  if (req.url === '/sse') {
+    res.writeHead(200, {
+      'content-type': 'text/event-stream',
+      'cache-control': 'no-store',
+      connection: 'keep-alive',
+    })
+    res.write(': connected\n\n')
+    sseClients.add(res)
+    req.on('close', () => sseClients.delete(res))
+    return
+  }
+
+  // Static assets relative to the doc directory (e.g. ![](./diagram.png))
+  try {
+    const urlPath = decodeURIComponent((req.url || '').split('?')[0])
+    const assetPath = path.resolve(docDir, '.' + urlPath)
+    if (!assetPath.startsWith(docDir + path.sep)) {
+      res.writeHead(403, { 'content-type': 'text/plain' }).end('forbidden')
+      return
+    }
+    const stat = fs.statSync(assetPath, { throwIfNoEntry: false })
+    if (stat && stat.isFile()) {
+      const mime = assetMime[path.extname(assetPath).toLowerCase()] || 'application/octet-stream'
+      res.writeHead(200, { 'content-type': mime, 'cache-control': 'no-store' })
+      fs.createReadStream(assetPath).pipe(res)
+      return
+    }
+  } catch {}
+
+  res.writeHead(404, { 'content-type': 'text/plain' }).end('not found')
+})
+
+// Watch for changes and notify clients. Debounce because editors fire multiple events.
+let pending
+fs.watch(file, () => {
+  clearTimeout(pending)
+  pending = setTimeout(() => {
+    for (const r of sseClients) r.write('event: reload\ndata: 1\n\n')
+  }, 50)
+})
+
+const listen = (p) => {
+  server.once('error', (e) => {
+    if (e.code === 'EADDRINUSE' && p < requestedPort + 20) listen(p + 1)
+    else { console.error(e.message); process.exit(1) }
+  })
+  server.listen(p, '127.0.0.1', () => {
+    const url = `http://localhost:${p}`
+    console.log(`serving ${path.basename(file)} at ${url}`)
+    if (openFlag) openInBrowser(url)
+  })
+}
+listen(requestedPort)
