@@ -17,7 +17,7 @@ node ~/.claude/skills/serve-doc/serve-doc.mjs <absolute-path-to-file.md>
 
 The first free port from 8642–8662 is used. Override with `--port N` or `PORT=N`. Add `--open` to launch the user's default browser automatically (skip this when running in the background; surface the URL instead).
 
-If the user has `serve-doc` installed globally (`npm i -g serve-doc`) or available via `npx`, prefer `npx serve-doc <file>` over the bundled path.
+The bundled path above (`~/.claude/skills/serve-doc/serve-doc.mjs`) is the preferred invocation for the skill — it avoids the `npx` cold-start hit on every run. Fall back to `npx serve-doc <file>` only if the skill isn't installed locally.
 
 ## Behavior
 

@@ -19,7 +19,11 @@
   ],
   "scripts": {
     "demo": "node serve-doc.mjs examples/demo.md",
-    "demo:open": "node serve-doc.mjs examples/demo.md --open"
+    "demo:open": "node serve-doc.mjs examples/demo.md --open",
+    "prepublishOnly": "node --check serve-doc.mjs && node serve-doc.mjs --help >/dev/null 2>&1"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "keywords": [
     "markdown",

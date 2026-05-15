@@ -21,6 +21,7 @@ I aim to acknowledge reports within a week and ship a fix within two. This is a 
 - XSS in rendered markdown that could compromise other localhost services in your browser.
 - Crashes or DoS from crafted input.
 - Unintended exposure of files outside the doc directory.
+- Symlinks inside the doc directory that point outside it currently resolve and are served (the guard is path-based, not realpath-based). This is acceptable per the threat model below but flagged for awareness; report any case where this causes harm in practice.
 
 **Out of scope:**
 - Risks from binding to a non-loopback interface (you would have to modify the code; the default binds to `127.0.0.1`).

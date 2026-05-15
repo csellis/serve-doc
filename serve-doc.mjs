@@ -2,7 +2,7 @@
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
-import { exec } from 'node:child_process'
+import { execFile } from 'node:child_process'
 
 const arg = process.argv[2]
 if (!arg || arg === '-h' || arg === '--help') {
@@ -21,13 +21,17 @@ if (!['.md', '.mdx', '.markdown'].includes(ext)) {
 }
 const portIdx = process.argv.indexOf('--port')
 const requestedPort = portIdx >= 0 ? Number(process.argv[portIdx + 1]) : Number(process.env.PORT || 8642)
+if (!Number.isInteger(requestedPort) || requestedPort < 1 || requestedPort > 65535) {
+  console.error(`serve-doc: invalid port (got ${process.argv[portIdx + 1] ?? process.env.PORT}); expected an integer 1–65535`)
+  process.exit(1)
+}
 const openFlag = process.argv.includes('--open') || process.argv.includes('-o')
 
 const openInBrowser = (url) => {
-  const cmd = process.platform === 'darwin' ? 'open'
-    : process.platform === 'win32' ? 'start ""'
-    : 'xdg-open'
-  exec(`${cmd} "${url}"`, (err) => {
+  const [cmd, ...args] = process.platform === 'darwin' ? ['open', url]
+    : process.platform === 'win32' ? ['cmd', '/c', 'start', '""', url]
+    : ['xdg-open', url]
+  execFile(cmd, args, (err) => {
     if (err) console.error(`serve-doc: couldn't open browser (${err.message}). Open ${url} manually.`)
   })
 }
@@ -38,7 +42,7 @@ const readDoc = () => {
   let raw = fs.readFileSync(file, 'utf8')
   if (ext === '.mdx') raw = raw.replace(/^(import|export)\s[^\n]*\n/gm, '')
   let title = path.basename(file)
-  const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/)
+  const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/)
   if (fm) {
     const t = fm[1].match(/^title:\s*(.+?)\s*$/m)
     if (t) title = t[1].replace(/^["']|["']$/g, '')
@@ -570,13 +574,26 @@ const server = http.createServer((req, res) => {
 })
 
 // Watch for changes and notify clients. Debounce because editors fire multiple events.
+// On 'rename' (atomic-save in Vim, VS Code, etc.), re-establish the watcher on the new inode.
 let pending
-fs.watch(file, () => {
-  clearTimeout(pending)
-  pending = setTimeout(() => {
-    for (const r of sseClients) r.write('event: reload\ndata: 1\n\n')
-  }, 50)
-})
+let watcher
+const startWatching = () => {
+  try {
+    watcher = fs.watch(file, (eventType) => {
+      clearTimeout(pending)
+      pending = setTimeout(() => {
+        for (const r of sseClients) r.write('event: reload\ndata: 1\n\n')
+      }, 50)
+      if (eventType === 'rename') {
+        try { watcher.close() } catch {}
+        setTimeout(() => { if (fs.existsSync(file)) startWatching() }, 100)
+      }
+    })
+  } catch (e) {
+    console.error(`serve-doc: watcher failed (${e.message}); live-reload disabled`)
+  }
+}
+startWatching()
 
 const listen = (p) => {
   server.once('error', (e) => {

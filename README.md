@@ -35,7 +35,7 @@ If you write engineering docs in markdown (PRDs, RFCs, design docs), most previe
 - `glow` is terminal-only.
 - Generic marked CLIs dump raw HTML with no TOC and no live-reload.
 
-`serve-doc` is built for the doc-review use case: real browser, real typography, instant reload on save, theme-matched mermaid, plus light post-processing that turns bold-led paragraphs into callouts and `B1.` / `S2.` list prefixes into phase badges. One ~550-line file, zero npm dependencies (the browser pulls `marked` and `mermaid` from `esm.sh`).
+`serve-doc` is built for the doc-review use case: real browser, real typography, instant reload on save, theme-matched mermaid, plus light post-processing that turns bold-led paragraphs into callouts and `B1.` / `S2.` list prefixes into phase badges. One file, zero npm dependencies (the browser pulls `marked` and `mermaid` from `esm.sh`).
 
 ## What you get
 
