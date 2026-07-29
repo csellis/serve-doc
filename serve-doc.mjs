@@ -1,31 +1,110 @@
 #!/usr/bin/env node
 import http from 'node:http'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 
-const arg = process.argv[2]
-if (!arg || arg === '-h' || arg === '--help') {
-  console.error('usage: serve-doc <file.md|file.mdx|file.markdown> [--port N] [--open]')
-  process.exit(arg ? 0 : 1)
+const DOC_EXT = ['.md', '.mdx', '.markdown']
+const FLAGS_WITH_VALUE = new Set(['--port', '--library'])
+const DEFAULT_LIBRARY = path.join(os.homedir(), '.serve-doc', 'library')
+
+const usage = `usage:
+  serve-doc <file.md>                                    serve one doc
+  serve-doc --library [dir]                              serve the doc library index
+  serve-doc <dir>                                        serve that dir as a library
+  serve-doc --add <file.md> [more.md ...] [--library d]   link docs into the library
+
+flags: --port N (default 8642) · --open|-o · --library <dir>
+env:   PORT · SERVE_DOC_LIBRARY (default ~/.serve-doc/library)
+
+The library holds symlinks; each .md stays in the repo that owns it. Removing an
+entry, from the index UI, unlinks the symlink only and never touches the file it
+points at.`
+
+const argv = process.argv.slice(2)
+const has = (...names) => names.some((n) => argv.includes(n))
+const valueOf = (name) => {
+  const i = argv.indexOf(name)
+  if (i < 0) return undefined
+  const v = argv[i + 1]
+  return v && !v.startsWith('-') ? v : undefined
 }
-const file = path.resolve(arg)
-if (!fs.existsSync(file)) {
-  console.error(`serve-doc: file not found: ${file}`)
-  process.exit(1)
+const positionals = []
+for (let i = 0; i < argv.length; i++) {
+  if (FLAGS_WITH_VALUE.has(argv[i])) { i++; continue }
+  if (!argv[i].startsWith('-')) positionals.push(argv[i])
 }
-const ext = path.extname(file).toLowerCase()
-if (!['.md', '.mdx', '.markdown'].includes(ext)) {
-  console.error(`serve-doc: expected .md / .mdx / .markdown, got ${ext || '(none)'}`)
-  process.exit(1)
+
+if (has('-h', '--help')) { console.log(usage); process.exit(0) }
+if (!positionals.length && !has('--library')) { console.error(usage); process.exit(1) }
+
+const expandHome = (p) => (p.startsWith('~') ? path.join(os.homedir(), p.slice(1)) : p)
+const tildify = (p) => (p.startsWith(os.homedir() + path.sep) ? '~' + p.slice(os.homedir().length) : p)
+const resolveArg = (p) => path.resolve(expandHome(p))
+
+// --add: symlink docs into the library and exit. Never copies, never moves.
+const linkIntoLibrary = (dir, given) => {
+  const src = resolveArg(given)
+  if (!fs.existsSync(src)) throw new Error(`file not found: ${src}`)
+  if (!DOC_EXT.includes(path.extname(src).toLowerCase())) throw new Error(`not a markdown file: ${src}`)
+  fs.mkdirSync(dir, { recursive: true })
+  const base = path.basename(src)
+  let name = base
+  for (let n = 2; ; n++) {
+    const dest = path.join(dir, name)
+    const existing = fs.lstatSync(dest, { throwIfNoEntry: false })
+    if (!existing) break
+    // Same file already linked under this name: nothing to do.
+    try { if (existing.isSymbolicLink() && fs.realpathSync(dest) === fs.realpathSync(src)) return { name, already: true } } catch {}
+    name = base.replace(/(\.[^.]+)$/, `-${n}$1`)
+  }
+  fs.symlinkSync(src, path.join(dir, name))
+  return { name, already: false }
 }
-const portIdx = process.argv.indexOf('--port')
-const requestedPort = portIdx >= 0 ? Number(process.argv[portIdx + 1]) : Number(process.env.PORT || 8642)
+
+const libraryFromFlag = valueOf('--library') || process.env.SERVE_DOC_LIBRARY
+const positionalDir = positionals[0] && fs.statSync(resolveArg(positionals[0]), { throwIfNoEntry: false })?.isDirectory()
+  ? resolveArg(positionals[0])
+  : undefined
+const libraryRoot = positionalDir || resolveArg(libraryFromFlag || DEFAULT_LIBRARY)
+const libraryMode = has('--library') || !!positionalDir
+
+if (has('--add')) {
+  if (!positionals.length) { console.error('serve-doc --add: no files given'); process.exit(1) }
+  for (const p of positionals) {
+    try {
+      const { name, already } = linkIntoLibrary(libraryRoot, p)
+      console.log(`${already ? 'already linked' : 'linked'} ${name} -> ${tildify(resolveArg(p))}`)
+    } catch (e) {
+      console.error(`serve-doc: ${e.message}`)
+      process.exitCode = 1
+    }
+  }
+  process.exit(process.exitCode || 0)
+}
+
+const file = libraryMode ? undefined : resolveArg(positionals[0])
+if (!libraryMode) {
+  if (!fs.existsSync(file)) {
+    console.error(`serve-doc: file not found: ${file}`)
+    process.exit(1)
+  }
+  const ext = path.extname(file).toLowerCase()
+  if (!DOC_EXT.includes(ext)) {
+    console.error(`serve-doc: expected .md / .mdx / .markdown, got ${ext || '(none)'}`)
+    process.exit(1)
+  }
+} else {
+  fs.mkdirSync(libraryRoot, { recursive: true })
+}
+
+const requestedPort = valueOf('--port') !== undefined ? Number(valueOf('--port')) : Number(process.env.PORT || 8642)
 if (!Number.isInteger(requestedPort) || requestedPort < 1 || requestedPort > 65535) {
-  console.error(`serve-doc: invalid port (got ${process.argv[portIdx + 1] ?? process.env.PORT}); expected an integer 1–65535`)
+  console.error(`serve-doc: invalid port (got ${valueOf('--port') ?? process.env.PORT}); expected an integer 1–65535`)
   process.exit(1)
 }
-const openFlag = process.argv.includes('--open') || process.argv.includes('-o')
+const openFlag = has('--open', '-o')
 
 const openInBrowser = (url) => {
   const [cmd, ...args] = process.platform === 'darwin' ? ['open', url]
@@ -36,12 +115,10 @@ const openInBrowser = (url) => {
   })
 }
 
-const docDir = path.dirname(file)
-
-const readDoc = () => {
-  let raw = fs.readFileSync(file, 'utf8')
-  if (ext === '.mdx') raw = raw.replace(/^(import|export)\s[^\n]*\n/gm, '')
-  let title = path.basename(file)
+const readDoc = (f) => {
+  let raw = fs.readFileSync(f, 'utf8')
+  if (path.extname(f).toLowerCase() === '.mdx') raw = raw.replace(/^(import|export)\s[^\n]*\n/gm, '')
+  let title = path.basename(f)
   const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/)
   if (fm) {
     const t = fm[1].match(/^title:\s*(.+?)\s*$/m)
@@ -50,6 +127,38 @@ const readDoc = () => {
   }
   return { md: raw, title }
 }
+
+// One library entry per symlink (or plain file) in the library root. `real` is the
+// file in its home repo, which is what gets read, watched, and shown as provenance.
+const listLibrary = () => {
+  let names = []
+  try { names = fs.readdirSync(libraryRoot) } catch { return [] }
+  const items = []
+  for (const name of names) {
+    if (name.startsWith('.')) continue
+    if (!DOC_EXT.includes(path.extname(name).toLowerCase())) continue
+    // The library's own README documents the library; it isn't one of the docs.
+    if (name === 'README.md' && !fs.lstatSync(path.join(libraryRoot, name), { throwIfNoEntry: false })?.isSymbolicLink()) continue
+    const entryPath = path.join(libraryRoot, name)
+    const lstat = fs.lstatSync(entryPath, { throwIfNoEntry: false })
+    if (!lstat) continue
+    const isLink = lstat.isSymbolicLink()
+    const item = { name, isLink, real: null, missing: false, mtime: 0, title: name }
+    try {
+      item.real = fs.realpathSync(entryPath)
+      item.mtime = fs.statSync(item.real).mtimeMs
+      item.title = readDoc(item.real).title
+    } catch {
+      item.missing = true
+      // Broken symlink: keep it listed so it can be unlinked from the UI.
+      if (isLink) { try { item.real = path.resolve(libraryRoot, fs.readlinkSync(entryPath)) } catch {} }
+    }
+    items.push(item)
+  }
+  return items.sort((a, b) => b.mtime - a.mtime)
+}
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 
 const assetMime = {
   '.png': 'image/png',
@@ -71,13 +180,8 @@ const assetMime = {
   '.otf': 'font/otf',
 }
 
-const page = (md, title) => `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>${title}</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
+// Shared stylesheet: used by both the doc page and the library index.
+const css = String.raw`
   :root {
     --ink: #1a1d23;
     --ink-soft: #4a5158;
@@ -123,7 +227,12 @@ const page = (md, title) => `<!doctype html>
     color-scheme: dark;
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; padding: 0; background: var(--paper); color: var(--ink); }
+  /* Only body carries the background; html must not. The theme vars are overridden on
+     body.dark, so a background on html always resolves to the light :root value and shows
+     through as a white band below short pages. With html transparent, the body background
+     propagates to the canvas and covers the whole viewport. */
+  html { margin: 0; padding: 0; background: transparent; }
+  body { margin: 0; padding: 0; min-height: 100vh; background: var(--paper); color: var(--ink); }
   body {
     font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", sans-serif;
     -webkit-font-smoothing: antialiased;
@@ -241,7 +350,15 @@ const page = (md, title) => `<!doctype html>
     #toc-toggle { display: block; }
     body.toc-shown #toc { display: block; position: fixed; top: 32px; left: 0; bottom: 0; width: 240px; z-index: 11; box-shadow: 0 2px 12px rgba(0,0,0,.1); }
   }
-</style>
+`
+
+const page = (md, title) => `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>${title}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>${css}</style>
 </head>
 <body>
   <button id="toc-toggle" title="Toggle table of contents">☰ TOC</button>
@@ -529,19 +646,111 @@ const page = (md, title) => `<!doctype html>
 </body>
 </html>`
 
+const indexPage = (items) => `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Doc library</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>${css}
+  .lib { list-style: none; padding: 0; margin: 1.5rem 0 4rem; }
+  .lib li { display: flex; align-items: baseline; gap: .75rem; padding: .7rem .2rem; border-bottom: 1px solid var(--line-soft); }
+  .lib .doc { flex: 1; min-width: 0; }
+  .lib .doc a { font-weight: 600; text-decoration: none; }
+  .lib .doc a:hover { text-decoration: underline; }
+  .lib .src { display: block; color: var(--ink-mute); font-size: .82em; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+  .lib .when { color: var(--ink-mute); font-size: .82em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .lib .tag { font-size: .7em; text-transform: uppercase; letter-spacing: .04em; padding: .1rem .35rem; border-radius: 4px; background: var(--neutral-bg); color: var(--ink-soft); }
+  .lib .tag.broken { background: var(--red-bg); color: var(--red); }
+  .unlink { border: 1px solid var(--line); background: var(--paper-elev); color: var(--ink-mute); border-radius: 6px; cursor: pointer; padding: .1rem .45rem; font-size: .9em; }
+  .unlink:hover { border-color: var(--red); color: var(--red); background: var(--red-bg); }
+  .empty { color: var(--ink-mute); }
+  .libhead { color: var(--ink-mute); font-size: .9em; }
+  .libhead code { font-size: .95em; }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <span class="doc-name">Doc library</span>
+    <span class="spacer"></span>
+    <button id="theme-toggle" title="Toggle dark mode (d)">🌓 theme</button>
+  </div>
+  <main>
+    <article id="content">
+      <h1>Doc library</h1>
+      <p class="libhead">${items.length} ${items.length === 1 ? 'doc' : 'docs'} · served from <code>${esc(tildify(libraryRoot))}</code> · each entry is a symlink to the file in its own repo. Removing unlinks here only.</p>
+      <ul class="lib">
+${items.map((i) => `        <li data-name="${esc(i.name)}">
+          <span class="doc">
+            <a href="/d/${encodeURIComponent(i.name)}/">${esc(i.title)}</a>
+            ${i.missing ? '<span class="tag broken">broken link</span>' : i.isLink ? '' : '<span class="tag">local file</span>'}
+            <span class="src">${esc(i.real ? tildify(i.real) : i.name)}</span>
+          </span>
+          <span class="when">${i.mtime ? new Date(i.mtime).toISOString().slice(0, 10) : ''}</span>
+          ${i.isLink ? `<button class="unlink" title="Remove from library (keeps the file)">✕</button>` : ''}
+        </li>`).join('\n') || '        <li class="empty">Nothing linked yet. Add one with <code>serve-doc --add path/to/doc.md</code>.</li>'}
+      </ul>
+    </article>
+  </main>
+<script>
+  (function () {
+    const saved = localStorage.getItem('theme')
+    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
+    if (saved === 'dark' || (saved === null && prefersDark)) document.body.classList.add('dark')
+  })()
+  document.getElementById('theme-toggle').addEventListener('click', () => {
+    const dark = document.body.classList.toggle('dark')
+    localStorage.setItem('theme', dark ? 'dark' : 'light')
+  })
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'd' && !e.metaKey && !e.ctrlKey) document.getElementById('theme-toggle').click()
+  })
+  document.querySelectorAll('.unlink').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const li = btn.closest('li')
+      const name = li.dataset.name
+      if (!confirm('Remove "' + name + '" from the library?\\n\\nThe symlink is deleted. The file in its own repo is untouched.')) return
+      btn.disabled = true
+      const res = await fetch('/api/links/' + encodeURIComponent(name), { method: 'DELETE' })
+      if (res.ok) { li.remove() } else { btn.disabled = false; alert('Could not unlink: ' + (await res.text())) }
+    })
+  })
+  try {
+    const es = new EventSource('/sse')
+    es.addEventListener('reload', () => location.reload())
+  } catch {}
+</script>
+</body>
+</html>`
+
 const sseClients = new Set()
-const server = http.createServer((req, res) => {
-  if (req.url === '/' || req.url?.startsWith('/?')) {
-    try {
-      const { md, title } = readDoc()
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(page(md, title))
-    } catch (e) {
-      res.writeHead(500, { 'content-type': 'text/plain' }).end(String(e))
-    }
-    return
+
+const sendHtml = (res, html) => {
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+  res.end(html)
+}
+
+// Serve an asset sitting next to a doc (e.g. ![](./diagram.png)). Returns false if
+// there is nothing there, so the caller can 404.
+const sendAsset = (res, dir, relPath) => {
+  const assetPath = path.resolve(dir, '.' + relPath)
+  if (assetPath !== dir && !assetPath.startsWith(dir + path.sep)) {
+    res.writeHead(403, { 'content-type': 'text/plain' }).end('forbidden')
+    return true
   }
-  if (req.url === '/sse') {
+  const stat = fs.statSync(assetPath, { throwIfNoEntry: false })
+  if (!stat || !stat.isFile()) return false
+  const mime = assetMime[path.extname(assetPath).toLowerCase()] || 'application/octet-stream'
+  res.writeHead(200, { 'content-type': mime, 'cache-control': 'no-store' })
+  fs.createReadStream(assetPath).pipe(res)
+  return true
+}
+
+const server = http.createServer((req, res) => {
+  let pathname
+  try { pathname = decodeURIComponent((req.url || '/').split('?')[0]) } catch { pathname = '/' }
+
+  if (pathname === '/sse') {
     res.writeHead(200, {
       'content-type': 'text/event-stream',
       'cache-control': 'no-store',
@@ -553,45 +762,124 @@ const server = http.createServer((req, res) => {
     return
   }
 
-  // Static assets relative to the doc directory (e.g. ![](./diagram.png))
   try {
-    const urlPath = decodeURIComponent((req.url || '').split('?')[0])
-    const assetPath = path.resolve(docDir, '.' + urlPath)
-    if (!assetPath.startsWith(docDir + path.sep)) {
-      res.writeHead(403, { 'content-type': 'text/plain' }).end('forbidden')
+    if (!libraryMode) {
+      if (pathname === '/') {
+        const { md, title } = readDoc(file)
+        sendHtml(res, page(md, title))
+        return
+      }
+      if (sendAsset(res, path.dirname(file), pathname)) return
+      res.writeHead(404, { 'content-type': 'text/plain' }).end('not found')
       return
     }
-    const stat = fs.statSync(assetPath, { throwIfNoEntry: false })
-    if (stat && stat.isFile()) {
-      const mime = assetMime[path.extname(assetPath).toLowerCase()] || 'application/octet-stream'
-      res.writeHead(200, { 'content-type': mime, 'cache-control': 'no-store' })
-      fs.createReadStream(assetPath).pipe(res)
-      return
-    }
-  } catch {}
 
-  res.writeHead(404, { 'content-type': 'text/plain' }).end('not found')
+    if (pathname === '/') {
+      sendHtml(res, indexPage(listLibrary()))
+      return
+    }
+
+    // Unlink: removes the symlink in the library, never the file it points at.
+    if (pathname.startsWith('/api/links/')) {
+      const name = pathname.slice('/api/links/'.length)
+      if (req.method !== 'DELETE') {
+        res.writeHead(405, { 'content-type': 'text/plain' }).end('method not allowed')
+        return
+      }
+      if (!name || name.includes('/') || name.includes('\\') || name.includes('..')) {
+        res.writeHead(400, { 'content-type': 'text/plain' }).end('bad name')
+        return
+      }
+      const entryPath = path.join(libraryRoot, name)
+      const lstat = fs.lstatSync(entryPath, { throwIfNoEntry: false })
+      if (!lstat) {
+        res.writeHead(404, { 'content-type': 'text/plain' }).end('no such entry')
+        return
+      }
+      if (!lstat.isSymbolicLink()) {
+        res.writeHead(409, { 'content-type': 'text/plain' }).end('not a symlink; refusing to delete a real file')
+        return
+      }
+      fs.unlinkSync(entryPath)
+      console.log(`unlinked ${name}`)
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, name }))
+      return
+    }
+
+    // /d/<name>/            -> the doc
+    // /d/<name>/asset.png   -> an asset next to the doc, in its home repo
+    if (pathname.startsWith('/d/')) {
+      const rest = pathname.slice('/d/'.length)
+      const slash = rest.indexOf('/')
+      const name = slash < 0 ? rest : rest.slice(0, slash)
+      if (!name || name.includes('\\') || name.includes('..')) {
+        res.writeHead(400, { 'content-type': 'text/plain' }).end('bad name')
+        return
+      }
+      if (slash < 0) {
+        res.writeHead(302, { location: `/d/${encodeURIComponent(name)}/` }).end()
+        return
+      }
+      const real = fs.realpathSync(path.join(libraryRoot, name))
+      const relPath = rest.slice(slash)
+      if (relPath === '/') {
+        const { md, title } = readDoc(real)
+        sendHtml(res, page(md, title))
+        return
+      }
+      if (sendAsset(res, path.dirname(real), relPath)) return
+    }
+
+    res.writeHead(404, { 'content-type': 'text/plain' }).end('not found')
+  } catch (e) {
+    res.writeHead(e.code === 'ENOENT' ? 404 : 500, { 'content-type': 'text/plain' }).end(String(e.message || e))
+  }
 })
 
 // Watch for changes and notify clients. Debounce because editors fire multiple events.
-// On 'rename' (atomic-save in Vim, VS Code, etc.), re-establish the watcher on the new inode.
+// On 'rename' (atomic-save in Vim, VS Code, etc.) the inode changes, so re-establish
+// the watchers. In library mode that also covers links being added or removed: we watch
+// the library dir plus each linked file at its real path in its home repo.
 let pending
-let watcher
-const startWatching = () => {
-  try {
-    watcher = fs.watch(file, (eventType) => {
-      clearTimeout(pending)
-      pending = setTimeout(() => {
-        for (const r of sseClients) r.write('event: reload\ndata: 1\n\n')
-      }, 50)
-      if (eventType === 'rename') {
-        try { watcher.close() } catch {}
-        setTimeout(() => { if (fs.existsSync(file)) startWatching() }, 100)
-      }
-    })
-  } catch (e) {
-    console.error(`serve-doc: watcher failed (${e.message}); live-reload disabled`)
+let rewatchPending
+let watchers = []
+
+const notifyClients = () => {
+  clearTimeout(pending)
+  pending = setTimeout(() => {
+    for (const r of sseClients) r.write('event: reload\ndata: 1\n\n')
+  }, 50)
+}
+
+const scheduleRewatch = () => {
+  clearTimeout(rewatchPending)
+  rewatchPending = setTimeout(startWatching, 150)
+}
+
+const watchPath = (p, onEvent) => {
+  try { watchers.push(fs.watch(p, onEvent)) } catch {}
+}
+
+function startWatching() {
+  for (const w of watchers) { try { w.close() } catch {} }
+  watchers = []
+  if (libraryMode) {
+    watchPath(libraryRoot, () => { notifyClients(); scheduleRewatch() })
+    for (const item of listLibrary()) {
+      if (!item.real || item.missing) continue
+      watchPath(item.real, (eventType) => {
+        notifyClients()
+        if (eventType === 'rename') scheduleRewatch()
+      })
+    }
+    if (!watchers.length) console.error('serve-doc: watcher failed; live-reload disabled')
+    return
   }
+  watchPath(file, (eventType) => {
+    notifyClients()
+    if (eventType === 'rename') scheduleRewatch()
+  })
+  if (!watchers.length) console.error('serve-doc: watcher failed; live-reload disabled')
 }
 startWatching()
 
@@ -602,7 +890,12 @@ const listen = (p) => {
   })
   server.listen(p, '127.0.0.1', () => {
     const url = `http://localhost:${p}`
-    console.log(`serving ${path.basename(file)} at ${url}`)
+    if (libraryMode) {
+      const n = listLibrary().length
+      console.log(`serving library ${tildify(libraryRoot)} (${n} ${n === 1 ? 'doc' : 'docs'}) at ${url}`)
+    } else {
+      console.log(`serving ${path.basename(file)} at ${url}`)
+    }
     if (openFlag) openInBrowser(url)
   })
 }

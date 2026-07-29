@@ -81,6 +81,32 @@ cd serve-doc
 node serve-doc.mjs <file.md>
 ```
 
+## Library mode
+
+Instead of one file at a time, keep an index of the docs you're working on. The docs stay in
+the repos that own them; the library holds symlinks.
+
+```bash
+serve-doc --add path/to/doc.md      # link it in
+serve-doc --library --open          # serve the index
+```
+
+The index lists every doc newest-first by the target's modified time, with its title
+(frontmatter `title:`, else filename) and the real path it points at. Click through to render
+it; images resolve against the doc's own directory in its home repo, and live-reload watches
+the target, so editing in the source repo refreshes the page.
+
+`✕` on a row removes the entry: it deletes the symlink and nothing else. The server refuses
+(409) to delete anything that isn't a symlink, so a file copied into the library rather than
+linked can't be removed this way. Broken links stay listed and tagged so you can clear them.
+
+Library path resolution, in order: `--library <dir>`, `SERVE_DOC_LIBRARY`,
+`~/.serve-doc/library`. A directory passed as the positional argument is served as a
+library too.
+
+Note. Symlink targets are absolute paths, so a committed library resolves only on the machine
+that made it.
+
 ## Options
 
 | Flag | Default | Notes |
@@ -88,6 +114,9 @@ node serve-doc.mjs <file.md>
 | `--port N` | `8642` | First free port from `N`..`N+20` is used if `N` is taken. |
 | `PORT=N` (env) | `8642` | Same as `--port`. |
 | `--open`, `-o` | off | Open the served URL in your default browser on startup. |
+| `--library [dir]` | `~/.serve-doc/library` | Serve the library index instead of one file. |
+| `--add <file...>` | — | Symlink docs into the library, then exit. Idempotent. |
+| `SERVE_DOC_LIBRARY` (env) | — | Library path; `--library <dir>` wins. |
 
 The server binds to `127.0.0.1` only.
 

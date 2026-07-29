@@ -1,6 +1,6 @@
 {
   "name": "serve-doc",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-install styled markdown/MDX previewer for localhost. Live-reload, TOC, mermaid, callouts, dark mode.",
   "bin": {
     "serve-doc": "serve-doc.mjs"
